@@ -1,6 +1,8 @@
 // Shell.
 
 #include "kernel/types.h"
+#include "kernel/stat.h"
+#include "kernel/fs.h"
 #include "user/user.h"
 #include "kernel/fcntl.h"
 
@@ -12,6 +14,13 @@
 #define BACK  5
 
 #define MAXARGS 10
+#define NHISTORY 16
+#define HISTORY_UP   0x1c
+#define HISTORY_DOWN 0x1d
+#define SHELL_BACKSPACE 0x1e
+
+static char history[NHISTORY][100];
+static int nhistory;
 
 struct cmd {
   int type;
@@ -53,6 +62,106 @@ int fork1(void);  // Fork but panics on failure.
 void panic(char*);
 struct cmd *parsecmd(char*);
 void runcmd(struct cmd*) __attribute__((noreturn));
+
+static void
+savehistory(char *buf, int len)
+{
+  int i;
+
+  if(len == 0)
+    return;
+  if(nhistory > 0 && strlen(history[nhistory-1]) == len &&
+     memcmp(history[nhistory-1], buf, len) == 0)
+    return;
+  if(nhistory == NHISTORY){
+    for(i = 1; i < NHISTORY; i++)
+      memmove(history[i-1], history[i], sizeof(history[0]));
+    nhistory--;
+  }
+  memmove(history[nhistory], buf, len);
+  history[nhistory][len] = 0;
+  nhistory++;
+}
+
+static void
+redraw(char *buf, int *len, char *line)
+{
+  int n;
+
+  while(*len > 0){
+    write(2, "\b \b", 3);
+    (*len)--;
+  }
+  n = strlen(line);
+  if(n > 99)
+    n = 99;
+  memmove(buf, line, n);
+  *len = n;
+  buf[n] = 0;
+  write(2, buf, n);
+}
+
+// Complete the word at the end of buf using names in the current directory.
+static void
+complete(char *buf, int *len, int nbuf)
+{
+  struct dirent de;
+  char names[32][DIRSIZ + 1];
+  int fd, start, prefix, count, i, j;
+
+  start = *len;
+  while(start > 0 && buf[start-1] != ' ' && buf[start-1] != '\t')
+    start--;
+  prefix = *len - start;
+
+  if((fd = open(".", O_RDONLY)) < 0)
+    return;
+
+  count = 0;
+  while(count < 32 && read(fd, &de, sizeof(de)) == sizeof(de)){
+    if(de.inum == 0)
+      continue;
+    for(i = 0; i < DIRSIZ; i++){
+      names[count][i] = de.name[i];
+      if(de.name[i] == 0)
+        break;
+    }
+    names[count][DIRSIZ] = 0;
+    for(i = 0; i < prefix; i++)
+      if(names[count][i] == 0 || names[count][i] != buf[start+i])
+        break;
+    if(i == prefix)
+      count++;
+  }
+  close(fd);
+
+  if(count == 0)
+    return;
+
+  // Extend by the common part shared by every matching name.
+  for(i = prefix; names[0][i] && *len + 1 < nbuf; i++){
+    for(j = 1; j < count; j++)
+      if(names[j][i] != names[0][i])
+        break;
+    if(j != count)
+      break;
+    buf[(*len)++] = names[0][i];
+    write(2, &names[0][i], 1);
+  }
+
+  if(count == 1 && *len + 1 < nbuf){
+    buf[(*len)++] = ' ';
+    write(2, " ", 1);
+  } else if(count > 1){
+    write(2, "\n", 1);
+    for(i = 0; i < count; i++){
+      write(2, names[i], strlen(names[i]));
+      write(2, i == count-1 ? "\n" : " ", 1);
+    }
+    write(2, "$ ", 2);
+    write(2, buf, *len);
+  }
+}
 
 // Execute cmd.  Never returns.
 void
@@ -134,12 +243,71 @@ runcmd(struct cmd *cmd)
 int
 getcmd(char *buf, int nbuf)
 {
-  write(2, "$ ", 2);
+  struct stat st;
+  int interactive, len, n, i, histpos, draftlen;
+  char input[128];
+  char draft[100];
+
+  interactive = fstat(0, &st) == 0 && st.type == T_DEVICE;
+  if(interactive)
+    write(2, "$ ", 2);
+
   memset(buf, 0, nbuf);
-  gets(buf, nbuf);
-  if(buf[0] == 0) // EOF
-    return -1;
-  return 0;
+  if(!interactive){
+    gets(buf, nbuf);
+    return buf[0] == 0 ? -1 : 0;
+  }
+
+  len = 0;
+  histpos = nhistory;
+  draftlen = 0;
+  draft[0] = 0;
+  while((n = read(0, input, sizeof(input))) > 0){
+    for(i = 0; i < n; i++){
+      if(input[i] == '\t'){
+        complete(buf, &len, nbuf);
+      } else if(input[i] == HISTORY_UP){
+        if(histpos == nhistory){
+          draftlen = len;
+          memmove(draft, buf, len);
+          draft[len] = 0;
+        }
+        if(histpos > 0){
+          histpos--;
+          redraw(buf, &len, history[histpos]);
+        }
+      } else if(input[i] == HISTORY_DOWN){
+        if(histpos < nhistory){
+          histpos++;
+          if(histpos == nhistory){
+            draft[draftlen] = 0;
+            redraw(buf, &len, draft);
+          } else {
+            redraw(buf, &len, history[histpos]);
+          }
+        }
+      } else if(input[i] == SHELL_BACKSPACE){
+        if(len > 0){
+          len--;
+          buf[len] = 0;
+          write(2, "\b \b", 3);
+        }
+      } else if(input[i] == '\n' || input[i] == '\r'){
+        savehistory(buf, len);
+        if(len + 1 < nbuf)
+          buf[len++] = '\n';
+        buf[len] = 0;
+        return 0;
+      } else if(input[i] == 4){  // Ctrl-D
+        buf[len] = 0;
+        return len == 0 ? -1 : 0;
+      } else if(len + 1 < nbuf){
+        buf[len++] = input[i];
+      }
+    }
+  }
+  buf[len] = 0;
+  return len == 0 ? -1 : 0;
 }
 
 int

@@ -24,6 +24,9 @@
 
 #define BACKSPACE 0x100
 #define C(x)  ((x)-'@')  // Control-x
+#define HISTORY_UP   0x1c
+#define HISTORY_DOWN 0x1d
+#define SHELL_BACKSPACE 0x1e
 
 //
 // send one character to the uart.
@@ -50,6 +53,7 @@ struct {
   uint r;  // Read index
   uint w;  // Write index
   uint e;  // Edit index
+  int esc; // state while decoding an ANSI escape sequence
 } cons;
 
 //
@@ -119,9 +123,10 @@ consoleread(int user_dst, uint64 dst, int n)
     dst++;
     --n;
 
-    if(c == '\n'){
-      // a whole line has arrived, return to
-      // the user-level read().
+    if(c == '\n' || c == '\t' || c == HISTORY_UP ||
+       c == HISTORY_DOWN || c == SHELL_BACKSPACE){
+      // A whole line or a completion request has arrived;
+      // return it to user space.
       break;
     }
   }
@@ -141,6 +146,29 @@ consoleintr(int c)
 {
   acquire(&cons.lock);
 
+  // ANSI terminals send arrow keys as ESC [ A and ESC [ B.  Convert
+  // them to one-byte events so that the shell can consume them.
+  if(cons.esc == 1){
+    cons.esc = (c == '[') ? 2 : 0;
+    release(&cons.lock);
+    return;
+  }
+  if(cons.esc == 2){
+    cons.esc = 0;
+    if(c == 'A')
+      c = HISTORY_UP;
+    else if(c == 'B')
+      c = HISTORY_DOWN;
+    else {
+      release(&cons.lock);
+      return;
+    }
+  } else if(c == '\033'){
+    cons.esc = 1;
+    release(&cons.lock);
+    return;
+  }
+
   switch(c){
   case C('P'):  // Print process list.
     procdump();
@@ -157,19 +185,28 @@ consoleintr(int c)
     if(cons.e != cons.w){
       cons.e--;
       consputc(BACKSPACE);
+    } else if(cons.e-cons.r < INPUT_BUF_SIZE){
+      // Text inserted by shell completion/history is not present in the
+      // kernel edit buffer.  Ask the shell to erase one such character.
+      cons.buf[cons.e++ % INPUT_BUF_SIZE] = SHELL_BACKSPACE;
+      cons.w = cons.e;
+      wakeup(&cons.r);
     }
     break;
   default:
     if(c != 0 && cons.e-cons.r < INPUT_BUF_SIZE){
       c = (c == '\r') ? '\n' : c;
 
-      // echo back to the user.
-      consputc(c);
+      // Let the shell handle tab completion and its echo.
+      if(c != '\t' && c != HISTORY_UP && c != HISTORY_DOWN)
+        consputc(c);
 
       // store for consumption by consoleread().
       cons.buf[cons.e++ % INPUT_BUF_SIZE] = c;
 
-      if(c == '\n' || c == C('D') || cons.e-cons.r == INPUT_BUF_SIZE){
+      if(c == '\n' || c == '\t' || c == HISTORY_UP ||
+         c == HISTORY_DOWN || c == C('D') ||
+         cons.e-cons.r == INPUT_BUF_SIZE){
         // wake up consoleread() if a whole line (or end-of-file)
         // has arrived.
         cons.w = cons.e;
