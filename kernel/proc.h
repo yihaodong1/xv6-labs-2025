@@ -105,4 +105,5 @@ struct proc {
   struct inode *cwd;           // Current directory
   char name[16];               // Process name (debugging)
   uint interpose_mask;         // Mask for interposed system calls
+  char allow_path[MAXPATH];    // Path is allowed for interposed system calls
 };

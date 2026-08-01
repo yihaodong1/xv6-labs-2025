@@ -139,8 +139,30 @@ syscall(void)
   num = p->trapframe->a7;
   if((p->interpose_mask & (1 << num)) != 0) {
     // If the system call is interposed, return -1 to the user.
-    p->trapframe->a0 = -1;
-    return;
+    if(num == SYS_exec || num == SYS_open){
+      // For exec and open, we need to check if the path is allowed
+      char path[MAXPATH];
+      if(argstr(0, path, MAXPATH) < 0) {
+        p->trapframe->a0 = -1;
+        return;
+      }
+      for(int i = 0; i < MAXPATH; i++){
+        if(path[i] == '\0'){
+          break;
+        }
+        if(path[i] != p->allow_path[i]){
+          // If the path does not match the allowed path, return -1
+          p->trapframe->a0 = -1;
+          return;
+        }
+      }
+      p->trapframe->a0 = syscalls[num](); // Call the original system call if the path is allowed
+      return;
+    }else{
+      // For other interposed system calls, we can just return -1
+      p->trapframe->a0 = -1;
+      return;
+    }
   }
   if(num > 0 && num < NELEM(syscalls) && syscalls[num]) {
     // Use num to lookup the system call function for num, call it,

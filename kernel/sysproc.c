@@ -111,7 +111,13 @@ uint64
 sys_interpose(void)
 {
   int mask;
+  char file[MAXPATH];
   argint(0, &mask);
+  if(argstr(1, file, MAXPATH) < 0) {
+    return -1;
+  }
+
   myproc()->interpose_mask |= mask;
+  safestrcpy(myproc()->allow_path, file, sizeof(myproc()->allow_path));
   return 0;
 }
