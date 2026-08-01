@@ -299,6 +299,8 @@ kfork(void)
   np->state = RUNNABLE;
   release(&np->lock);
 
+  np->interpose_mask = p->interpose_mask; // Inherit interpose mask from parent
+
   return pid;
 }
 
