@@ -145,6 +145,34 @@ walkaddr(pagetable_t pagetable, uint64 va)
 void
 vmprint(pagetable_t pagetable) {
   // your code here
+  static int level = 0;
+  static uint64 va = 0;
+  if(level++ == 0) {
+    printf("page table %p\n", pagetable);
+  }
+  if(level == 4){
+    --level;
+    return;
+  }
+  // there are 2^9 = 512 PTEs in a page table.
+  for(int i = 0; i < 512; i++){
+    pte_t pte = pagetable[i];
+    if((pte & PTE_V)){
+      // this PTE points to a lower-level page table.
+      for(int j = 0; j < level; j++) {
+        printf(" ..");
+      }
+      // Each PTE line shows its virtual addresss, the pte bits, 
+      // and the physical address extracted from the PTE.
+      va += (i << PXSHIFT(3-level));
+      printf("%p: pte %p pa %p\n", (void*)va, (void *)pte, (void *)PTE2PA(pte));
+      uint64 child = PTE2PA(pte);
+      vmprint((pagetable_t)child);
+      va -= (i << PXSHIFT(3-level));
+    }
+  }
+  --level;
+  
 }
 #endif
 
