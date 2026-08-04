@@ -1,0 +1,6 @@
+uint64 usertrap(void)
+open("console", O_RDWR);#define SYS_open 15; li a7 SYS_open
+user mode
+sepc=0x80001d08
+address 0 is not mapped in the kernel address space
+init, 1
