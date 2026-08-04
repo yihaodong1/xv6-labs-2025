@@ -1,0 +1,5 @@
+a2
+  2e:	45b1                	li	a1,12
+  38:	706000ef          	jal	73e <printf>
+jal 会把下一条指令的地址，即当前 PC 加 4，写入 ra：ra = 0x38 + 4 = 0x3c
+HE110 World
