@@ -371,8 +371,26 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       sz = SUPERPGSIZE;
       if(PTE_FLAGS(*pte) == PTE_V)
         panic("uvmunmap: not a leaf");
-      if(a % SUPERPGSIZE != 0)
-        panic("uvmunmap: not superpage aligned");
+      if(a % SUPERPGSIZE != 0){
+        // When sbrk frees a superpage partially 
+        // (e.g., freeing the last 4096 bytes of a superpage),
+        // you will need to "demote" a super page into regular pages.
+        uint64 pa = PTE2PA(*pte);
+        uint oldperm = PTE_FLAGS(*pte);
+        *pte = 0;
+        for(int i = 0; i < 512; i++){
+          uint64 sub_va = SUPERPGROUNDDOWN(a)+ i * PGSIZE;
+          if(sub_va >= va + npages*PGSIZE)
+            break;
+          pte_t *sub_pte = walk(pagetable, sub_va, 1);
+          if(sub_pte == 0)
+            panic("uvmunmap: demote failed");
+          *sub_pte = PA2PTE(pa + i * PGSIZE) | oldperm | PTE_V;
+        }
+        sz = 0;
+        continue;
+      }
+      
       if(do_free){
         uint64 pa = PTE2PA(*pte);
         if(pa % SUPERPGSIZE != 0)
