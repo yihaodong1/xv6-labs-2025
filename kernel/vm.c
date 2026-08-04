@@ -371,7 +371,7 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
       sz = SUPERPGSIZE;
       if(PTE_FLAGS(*pte) == PTE_V)
         panic("uvmunmap: not a leaf");
-      if(a % SUPERPGSIZE != 0){
+      if((a % SUPERPGSIZE != 0) || (a + sz > va + npages*PGSIZE)) {
         // When sbrk frees a superpage partially 
         // (e.g., freeing the last 4096 bytes of a superpage),
         // you will need to "demote" a super page into regular pages.
@@ -385,7 +385,12 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
           pte_t *sub_pte = walk(pagetable, sub_va, 1);
           if(sub_pte == 0)
             panic("uvmunmap: demote failed");
-          *sub_pte = PA2PTE(pa + i * PGSIZE) | oldperm | PTE_V;
+          void *sub_pa = kalloc();
+          if(sub_pa == 0)
+            panic("uvmunmap: demote failed");
+          memset(sub_pa, 0, PGSIZE);
+          memmove(sub_pa, (void*)(pa + i * PGSIZE), PGSIZE);
+          *sub_pte = PA2PTE((uint64)sub_pa) | oldperm | PTE_V;
         }
         sz = 0;
         continue;
@@ -450,10 +455,10 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
     if(a + sz > newsz)
       break;
     mem = superalloc();
-    if(mem == 0){
-      uvmdealloc(pagetable, a, oldsz);
-      return 0;
-    }
+    // The reserved superpage pool is only an optimization.  If it is
+    // exhausted, allocate the rest of this range with ordinary pages.
+    if(mem == 0)
+      break;
 #ifndef LAB_SYSCALL
     memset(mem, 0, sz);
 #endif
