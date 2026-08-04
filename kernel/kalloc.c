@@ -80,3 +80,78 @@ kalloc(void)
     memset((char*)r, 5, PGSIZE); // fill with junk
   return (void*)r;
 }
+// Free the page of physical memory pointed at by pa,
+// which normally should have been returned by a
+// call to superalloc().
+void
+superfree(void *pa)
+{
+  struct run *r;
+
+  if(((uint64)pa % SUPERPGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
+    panic("superfree");
+
+  // Fill with junk to catch dangling refs.
+  memset(pa, 1, SUPERPGSIZE);
+
+  r = (struct run*)pa;
+
+  acquire(&kmem.lock);
+  for(int i = 0; i < 512; i++) {
+    r = (struct run*)((char*)pa + i * PGSIZE);
+    r->next = kmem.freelist;
+    kmem.freelist = r;
+  }
+  release(&kmem.lock);
+}
+
+// Allocate one 2M-byte page of physical memory.
+// Returns a pointer that the kernel can use.
+// Returns 0 if the memory cannot be allocated.
+void *
+superalloc(void)
+{
+  struct run *low, *high, *prev = 0;
+
+  acquire(&kmem.lock);
+  // find a contiguous block of 512 pages (2MB)
+  int i = 0;
+  high = kmem.freelist;
+  while(i < 511){
+    while(high && (((uint64)high+PGSIZE) % SUPERPGSIZE) != 0){
+      prev = high;
+      high = high->next;
+    }
+    if(high == 0){
+      release(&kmem.lock);
+      return 0;
+    }
+    low = high;
+    for(i = 0; i < 511; i++){
+      struct run *next = low->next;
+      if(next == 0){
+        break;
+      }
+      if((uint64)low - (uint64)next != PGSIZE){
+        high = next;
+        break;
+      }
+      low = next;
+    }
+  }
+  
+  // set the freelist to the next block after the allocated super page
+  if(i == 511){
+    if(prev){
+      prev->next = low->next;
+    } else {
+      kmem.freelist = low->next;
+    }
+    release(&kmem.lock);
+    memset((char*)low, 5, SUPERPGSIZE); // fill with junk
+    return (void*)low;
+  } else {
+    release(&kmem.lock);
+    return 0;
+  }
+}
