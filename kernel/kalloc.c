@@ -22,11 +22,20 @@ struct {
   struct spinlock lock;
   struct run *freelist;
 } kmem;
+struct spinlock reference_lock;
+uint32 reference_count[PHYSTOP/PGSIZE];
 
 void
 kinit()
 {
   initlock(&kmem.lock, "kmem");
+  initlock(&reference_lock, "reference");
+  for(int i = 0; i < PHYSTOP/PGSIZE; i++) {
+    // initialize to 1 and will be decremented by freerange, 
+    // so that the first time a page is allocated, 
+    // the reference count will be 1
+    reference_count[i] = 1;
+  }
   freerange(end, (void*)PHYSTOP);
 }
 
@@ -51,6 +60,13 @@ kfree(void *pa)
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
+  acquire(&reference_lock);
+  reference_count[((uint64)pa)/PGSIZE]--; // decrement reference count
+  if(reference_count[((uint64)pa)/PGSIZE] > 0) {
+    release(&reference_lock);
+    return; // still referenced, do not free
+  }
+  release(&reference_lock);
   // Fill with junk to catch dangling refs.
   memset(pa, 1, PGSIZE);
 
@@ -76,7 +92,14 @@ kalloc(void)
     kmem.freelist = r->next;
   release(&kmem.lock);
 
-  if(r)
+  if(r){
     memset((char*)r, 5, PGSIZE); // fill with junk
+    acquire(&reference_lock);
+    if(reference_count[((uint64)r)/PGSIZE] != 0) {
+      panic("kalloc: reference count is not zero");
+    }
+    reference_count[((uint64)r)/PGSIZE] = 1; // set reference count to 1
+    release(&reference_lock);
+  }
   return (void*)r;
 }

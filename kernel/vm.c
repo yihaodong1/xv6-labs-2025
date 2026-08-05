@@ -17,6 +17,9 @@ extern char etext[];  // kernel.ld sets this to end of kernel code.
 
 extern char trampoline[]; // trampoline.S
 
+extern uint reference_count[PHYSTOP/PGSIZE]; // reference count for each physical page
+extern struct spinlock reference_lock; // lock for reference count
+
 // Make a direct-map page table for the kernel.
 pagetable_t
 kvmmake(void)
@@ -299,7 +302,6 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
@@ -308,11 +310,18 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       continue;   // physical page hasn't been allocated
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
+    if(flags & PTE_W) {
+      // if the page is writable, we need to set it to copy-on-write
+      flags |= PTE_COW; // set copy-on-write permission
+      flags &= ~PTE_W; // clear write permission
+      *pte = PA2PTE(pa) | flags; // update parent PTE to be copy-on-write
+      sfence_vma(); // flush TLB to ensure the updated PTE is used
+    }
+    // increment reference count for the physical page
+    acquire(&reference_lock);
+    reference_count[pa / PGSIZE]++;
+    release(&reference_lock);
+    if(mappages(new, i, PGSIZE, (uint64)pa, flags) != 0){
       goto err;
     }
   }
@@ -359,8 +368,14 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
     pte = walk(pagetable, va0, 0);
     // forbid copyout over read-only user text pages.
-    if((*pte & PTE_W) == 0)
+    if((*pte & PTE_W) == 0 && (*pte & PTE_COW) == 0)
       return -1;
+    // mapped but not writable, check if it's a copy-on-write page
+    else if((*pte & PTE_COW) != 0) {
+      if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
+        return -1;
+      }
+    }
       
     n = PGSIZE - (dstva - va0);
     if(n > len)
@@ -459,7 +474,34 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
     return 0;
   va = PGROUNDDOWN(va);
   if(ismapped(pagetable, va)) {
-    return 0;
+    pte_t *pte = walk(pagetable, va, 0);
+    uint flags = PTE_FLAGS(*pte);
+    if(!read && (flags & PTE_COW)) {
+      uint64 pa = PTE2PA(*pte);
+      if(reference_count[pa / PGSIZE] > 1) {
+        // if the page is referenced by other processes, we need to copy it
+        mem = (uint64) kalloc();
+        if(mem == 0){
+          // out of memory, kill the process
+          setkilled(p);
+          return 0;
+        }
+        memmove((void *)mem, (void *)pa, PGSIZE);
+        flags |= PTE_W; // set write permission
+        flags &= ~PTE_COW; // clear copy-on-write permission
+        *pte = PA2PTE(mem) | flags; // update PTE to point to new page
+        sfence_vma(); // flush TLB to ensure the updated PTE is used
+        kfree((void *)pa); // free the old page(decrement reference count will be handled in kfree)
+      } else {
+        // if the page is only referenced by this process, we can just make it writable
+        flags |= PTE_W; // set write permission
+        flags &= ~PTE_COW; // clear copy-on-write permission
+        *pte = PA2PTE(pa) | flags; // update PTE to be writable
+        sfence_vma(); // flush TLB to ensure the updated PTE is used
+      }
+      return PTE2PA(*pte);
+    }
+    return 0; // page is already mapped and not a copy-on-write fault
   }
   mem = (uint64) kalloc();
   if(mem == 0)
