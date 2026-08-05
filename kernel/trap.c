@@ -68,24 +68,14 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
-    if(which_dev == 2 && (p->alarm_interval || p->alarm_handler)){
+    if(which_dev == 2 && p->alarm_interval > 0 && !p->alarm_active){
       p->alarm_ticks++;
       if(p->alarm_ticks >= p->alarm_interval){
-        // Save the current trapframe to the user stack
-        uint64 sp = p->trapframe->sp;
-        sp -= sizeof(struct trapframe);
-        sp = sp & ~0xF; // Align to 16 bytes
-        // if(sp < p->sz){
-        //   // Not enough space on the stack for the trapframe
-        //   setkilled(p);
-        //   return r_satp();
-        // }
-        copyout(p->pagetable, sp, (char *)p->trapframe, sizeof(struct trapframe));
-
-        // Set up the trapframe for the alarm handler
-        p->trapframe->sp = sp;
+        // Save the interrupted user context in persistent kernel memory.
+        *p->alarm_trapframe = *p->trapframe;
+        p->alarm_active = 1;
         p->trapframe->epc = p->alarm_handler;
-        p->alarm_ticks = 0;  // Reset tick count
+        p->alarm_ticks = 0;
       }
     }
   } else if((r_scause() == 15 || r_scause() == 13) &&

@@ -124,21 +124,15 @@ sys_sigalarm(void)
 uint64
 sys_sigreturn(void)
 {
-  // load the saved trapframe from the user stack
   struct proc *p = myproc();
-  uint64 sp = p->trapframe->sp;
-  struct trapframe saved_trapframe;
-  // if(sp + sizeof(struct trapframe) > p->sz){
-  //   // Not enough space on the stack for the saved trapframe
-  //   setkilled(p);
-  //   return -1;
-  // }
-  if(copyin(p->pagetable, (char *)&saved_trapframe, sp + 16, sizeof(struct trapframe)) < 0){
-    // Failed to copy in the saved trapframe
-    setkilled(p);
+
+  if(!p->alarm_active)
     return -1;
-  }
-  // Restore the saved trapframe
-  *(p->trapframe) = saved_trapframe;
-  return 0;
+
+  // syscall() writes this return value to a0 after we restore the trapframe,
+  // so return the interrupted a0 value as well.
+  uint64 saved_a0 = p->alarm_trapframe->a0;
+  *p->trapframe = *p->alarm_trapframe;
+  p->alarm_active = 0;
+  return saved_a0;
 }
