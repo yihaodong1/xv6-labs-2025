@@ -106,3 +106,39 @@ sys_uptime(void)
   release(&tickslock);
   return xticks;
 }
+
+uint64
+sys_sigalarm(void)
+{
+  int interval;
+  uint64 handler;
+  struct proc *p = myproc();
+  argint(0, &interval);
+  argaddr(1, &handler);
+  p->alarm_interval = interval;
+  p->alarm_handler = handler;
+  p->alarm_ticks = 0; // Reset tick count
+  return 0;
+}
+
+uint64
+sys_sigreturn(void)
+{
+  // load the saved trapframe from the user stack
+  struct proc *p = myproc();
+  uint64 sp = p->trapframe->sp;
+  struct trapframe saved_trapframe;
+  // if(sp + sizeof(struct trapframe) > p->sz){
+  //   // Not enough space on the stack for the saved trapframe
+  //   setkilled(p);
+  //   return -1;
+  // }
+  if(copyin(p->pagetable, (char *)&saved_trapframe, sp + 16, sizeof(struct trapframe)) < 0){
+    // Failed to copy in the saved trapframe
+    setkilled(p);
+    return -1;
+  }
+  // Restore the saved trapframe
+  *(p->trapframe) = saved_trapframe;
+  return 0;
+}
