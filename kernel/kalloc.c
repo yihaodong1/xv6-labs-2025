@@ -61,7 +61,10 @@ kfree(void *pa)
     panic("kfree");
 
   acquire(&reference_lock);
-  reference_count[((uint64)pa)/PGSIZE]--; // decrement reference count
+  int index = ((uint64)pa) / PGSIZE;
+  if (reference_count[index] == 0)
+    panic("kfree: refcount");
+  reference_count[index]--;
   if(reference_count[((uint64)pa)/PGSIZE] > 0) {
     release(&reference_lock);
     return; // still referenced, do not free

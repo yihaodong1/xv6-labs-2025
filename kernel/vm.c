@@ -317,13 +317,13 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       *pte = PA2PTE(pa) | flags; // update parent PTE to be copy-on-write
       sfence_vma(); // flush TLB to ensure the updated PTE is used
     }
+    if(mappages(new, i, PGSIZE, (uint64)pa, flags) != 0){
+      goto err;
+    }
     // increment reference count for the physical page
     acquire(&reference_lock);
     reference_count[pa / PGSIZE]++;
     release(&reference_lock);
-    if(mappages(new, i, PGSIZE, (uint64)pa, flags) != 0){
-      goto err;
-    }
   }
   return 0;
 
@@ -478,7 +478,9 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
     uint flags = PTE_FLAGS(*pte);
     if(!read && (flags & PTE_COW)) {
       uint64 pa = PTE2PA(*pte);
+      acquire(&reference_lock);
       if(reference_count[pa / PGSIZE] > 1) {
+        release(&reference_lock);
         // if the page is referenced by other processes, we need to copy it
         mem = (uint64) kalloc();
         if(mem == 0){
@@ -493,6 +495,7 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
         sfence_vma(); // flush TLB to ensure the updated PTE is used
         kfree((void *)pa); // free the old page(decrement reference count will be handled in kfree)
       } else {
+        release(&reference_lock);
         // if the page is only referenced by this process, we can just make it writable
         flags |= PTE_W; // set write permission
         flags &= ~PTE_COW; // clear copy-on-write permission
