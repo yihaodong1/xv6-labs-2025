@@ -431,6 +431,8 @@ uvmalloc(pagetable_t pagetable, uint64 oldsz, uint64 newsz, int xperm)
 
   if(newsz < oldsz)
     return oldsz;
+  if(newsz < PGSIZE || oldsz < PGSIZE)
+    panic("uvmalloc: oldsz or newsz < PGSIZE");
 
   oldsz = PGROUNDUP(oldsz);
   int oldsz_super = SUPERPGROUNDUP(oldsz);
@@ -741,7 +743,7 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
   struct proc *p = myproc();
   
 
-  if (va >= p->sz)
+  if (va >= p->sz || va < PGSIZE)
     return 0;
   va = PGROUNDDOWN(va);
   if(ismapped(pagetable, va)) {
