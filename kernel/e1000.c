@@ -104,6 +104,23 @@ e1000_transmit(char *buf, int len)
   // return -1 on failure (e.g., there is no descriptor available)
   // so that the caller knows to free buf.
   //
+  printf("e1000_transmit: sending a packet of length %d\n", len);
+  acquire(&e1000_lock);
+  uint32 tx_index = regs[E1000_TDT];
+  if (!(tx_ring[tx_index].status & E1000_TXD_STAT_DD)) {
+    printf("e1000_transmit: no descriptor available\n");
+    release(&e1000_lock);
+    return -1;
+  }
+  if(tx_ring[tx_index].addr)
+    kfree((void *)tx_ring[tx_index].addr);
+  tx_ring[tx_index].addr = (uint64) buf;
+  tx_ring[tx_index].length = len;
+  tx_ring[tx_index].cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_RS;
+  tx_ring[tx_index].status &= ~E1000_TXD_STAT_DD;
+  regs[E1000_TDT] = (tx_index + 1) % TX_RING_SIZE;
+
+  release(&e1000_lock);
 
   
   return 0;
@@ -118,6 +135,29 @@ e1000_recv(void)
   // Check for packets that have arrived from the e1000
   // Create and deliver a buf for each packet (using net_rx()).
   //
+  printf("e1000_recv: receiving a packet\n");
+  acquire(&e1000_lock);
+  uint32 rx_index = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+  while (rx_ring[rx_index].status & E1000_RXD_STAT_DD) {
+    if (!(rx_ring[rx_index].status & E1000_RXD_STAT_EOP)) {
+      printf("e1000_recv: packet not complete\n");
+      break;
+    }
+    int len = rx_ring[rx_index].length;
+    char *buf = kalloc();
+    if (!buf) {
+      printf("e1000_recv: no memory for packet\n");
+      break;
+    }
+    memmove(buf, (char *)rx_ring[rx_index].addr, len);
+    release(&e1000_lock);
+    net_rx(buf, len);
+    acquire(&e1000_lock);
+    rx_ring[rx_index].status = 0;
+    rx_index = (rx_index + 1) % RX_RING_SIZE;
+    regs[E1000_RDT] = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
+  } 
+  release(&e1000_lock);
 
 }
 
