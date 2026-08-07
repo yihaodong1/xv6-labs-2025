@@ -144,6 +144,8 @@ sys_recv(void)
   argaddr(2, &sportaddr);
   argaddr(3, &bufaddr);
   argint(4, &maxlen);
+  if(maxlen < 0)
+    return -1;
   if(dport < 0 || dport > 65535)
     return -1;
   acquire(&netlock);
@@ -155,16 +157,20 @@ sys_recv(void)
   release(&netlock);
   // check if there is a packet in the queue
   // if there is, return it
-  if(ports[dport].head == ports[dport].tail){
+  while(ports[dport].head == ports[dport].tail && ports[dport].isbind == 1){
     sleep(&ports[dport].head, &ports[dport].lock);
     // after wakeing up, already acquired the lock
   }
   // now there should be a packet in the queue
   if(ports[dport].head != ports[dport].tail){
     struct packet_node *node = &ports[dport].nodes[ports[dport].head];
+    char *packet = node->buf;
+    // int len = node->len;
+    node->buf = 0;
+    node->len = 0;
     ports[dport].head = (ports[dport].head + 1) % (MAX_PACKET_QUEUE + 1);
     release(&ports[dport].lock);
-    struct eth *eth = (struct eth *) node->buf;
+    struct eth *eth = (struct eth *) packet;
     struct ip *ip = (struct ip *)(eth + 1);
     struct udp *udp = (struct udp *)(ip + 1);
     int payloadlen = ntohs(udp->ulen) - sizeof(struct udp);
@@ -174,21 +180,21 @@ sys_recv(void)
     uint16 srcport = ntohs(udp->sport);
 
     if(copyout(myproc()->pagetable, bufaddr, (char *)(udp + 1), payloadlen) < 0){
-      kfree(node->buf);
+      kfree(packet);
       printf("recv: copyout payload failed\n");
       return -1;
     }
     if(copyout(myproc()->pagetable, srcaddr, (char *)&srcip, sizeof(srcip)) < 0){
-      kfree(node->buf);
+      kfree(packet);
       printf("recv: copyout srcip failed\n"); 
       return -1;
     }
     if(copyout(myproc()->pagetable, sportaddr, (char *)&srcport, sizeof(srcport)) < 0){
-      kfree(node->buf);
+      kfree(packet);
       printf("recv: copyout sport failed\n"); 
       return -1;
     }
-    kfree(node->buf);
+    kfree(packet);
     return payloadlen;
   }
   release(&ports[dport].lock);

@@ -149,13 +149,13 @@ e1000_recv(void)
       break;
     }
     memmove(buf, (char *)rx_ring[rx_index].addr, len);
+    rx_ring[rx_index].status = 0;
+    rx_index = (rx_index + 1) % RX_RING_SIZE;
+    regs[E1000_RDT] = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
     release(&e1000_lock);
     printf("e1000_recv: receiving a packet\n");
     net_rx(buf, len);
     acquire(&e1000_lock);
-    rx_ring[rx_index].status = 0;
-    rx_index = (rx_index + 1) % RX_RING_SIZE;
-    regs[E1000_RDT] = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
   } 
   release(&e1000_lock);
 
