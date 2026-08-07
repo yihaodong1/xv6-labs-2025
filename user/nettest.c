@@ -429,6 +429,8 @@ ping2()
       if(memcmp(buf, ibuf, 3) != 0){
         // possibly recv() sees packets out of order.
         printf("ping2: wrong content\n");
+        printf("expected %c%c%c, got %c%c%c\n", 
+          buf[0], buf[1], buf[2], ibuf[0], ibuf[1], ibuf[2]);
         return 0;
       }
     }

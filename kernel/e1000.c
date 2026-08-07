@@ -135,7 +135,6 @@ e1000_recv(void)
   // Check for packets that have arrived from the e1000
   // Create and deliver a buf for each packet (using net_rx()).
   //
-  printf("e1000_recv: receiving a packet\n");
   acquire(&e1000_lock);
   uint32 rx_index = (regs[E1000_RDT] + 1) % RX_RING_SIZE;
   while (rx_ring[rx_index].status & E1000_RXD_STAT_DD) {
@@ -151,6 +150,7 @@ e1000_recv(void)
     }
     memmove(buf, (char *)rx_ring[rx_index].addr, len);
     release(&e1000_lock);
+    printf("e1000_recv: receiving a packet\n");
     net_rx(buf, len);
     acquire(&e1000_lock);
     rx_ring[rx_index].status = 0;

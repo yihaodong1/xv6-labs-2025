@@ -18,11 +18,38 @@ static uint32 local_ip = MAKE_IP_ADDR(10, 0, 2, 15);
 static uint8 host_mac[ETHADDR_LEN] = { 0x52, 0x55, 0x0a, 0x00, 0x02, 0x02 };
 
 static struct spinlock netlock;
+struct packet_node{
+  char *buf;
+  int len;
+};
+
+#define MAX_PACKET_QUEUE 16
+struct port{
+  // controled by netlock
+  uint16 isbind;
+  // controled by port lock
+  uint16 head;
+  uint16 tail;
+  struct spinlock lock;
+  struct packet_node nodes[MAX_PACKET_QUEUE + 1];
+};
+
+struct port ports[65536];
 
 void
 netinit(void)
 {
   initlock(&netlock, "netlock");
+  for(int i = 0; i < 65536; i++){
+    ports[i].isbind = 0;
+    ports[i].head = 0;
+    ports[i].tail = 0;
+    initlock(&ports[i].lock, "portlock");
+    for(int j = 0; j < 16; j++){
+      ports[i].nodes[j].buf = 0;
+      ports[i].nodes[j].len = 0;
+    }
+  }
 }
 
 
@@ -38,7 +65,20 @@ sys_bind(void)
   // Your code here.
   //
 
-  return -1;
+  int port;
+
+  argint(0, &port);
+  if(port < 0 || port > 65535)
+    return -1;
+  acquire(&netlock);
+  if(ports[port].isbind == 1){
+    printf("rebind port %d\n", port);
+    release(&netlock);
+    return -1;
+  }
+  ports[port].isbind = 1;
+  release(&netlock);
+  return 0;
 }
 
 //
@@ -53,6 +93,23 @@ sys_unbind(void)
   // Optional: Your code here.
   //
 
+  // need to wait for all packets in the queue 
+  // to be processed before unbinding?
+  // not sure
+
+  // acquire(&netlock);
+  // int port;
+  // argint(0, &port);
+  // if(port < 0 || port > 65535){
+  //   release(&netlock);
+  //   return -1;
+  // }
+  // if(ports[port].isbind == 0){
+  //   release(&netlock);
+  //   return -1;
+  // }
+  // ports[port].isbind = 0;
+  // release(&netlock);
   return 0;
 }
 
@@ -77,6 +134,65 @@ sys_recv(void)
   //
   // Your code here.
   //
+  int dport;
+  uint64 srcaddr;
+  uint64 sportaddr;
+  uint64 bufaddr;
+  int maxlen;
+  argint(0, &dport);
+  argaddr(1, &srcaddr);
+  argaddr(2, &sportaddr);
+  argaddr(3, &bufaddr);
+  argint(4, &maxlen);
+  if(dport < 0 || dport > 65535)
+    return -1;
+  acquire(&netlock);
+  if(ports[dport].isbind == 0){
+    release(&netlock);
+    return -1;
+  }
+  acquire(&ports[dport].lock);
+  release(&netlock);
+  // check if there is a packet in the queue
+  // if there is, return it
+  if(ports[dport].head == ports[dport].tail){
+    sleep(&ports[dport].head, &ports[dport].lock);
+    // after wakeing up, already acquired the lock
+  }
+  // now there should be a packet in the queue
+  if(ports[dport].head != ports[dport].tail){
+    struct packet_node *node = &ports[dport].nodes[ports[dport].head];
+    ports[dport].head = (ports[dport].head + 1) % (MAX_PACKET_QUEUE + 1);
+    release(&ports[dport].lock);
+    struct eth *eth = (struct eth *) node->buf;
+    struct ip *ip = (struct ip *)(eth + 1);
+    struct udp *udp = (struct udp *)(ip + 1);
+    int payloadlen = ntohs(udp->ulen) - sizeof(struct udp);
+    if(payloadlen > maxlen)
+      payloadlen = maxlen;
+    uint32 srcip = ntohl(ip->ip_src);
+    uint16 srcport = ntohs(udp->sport);
+
+    if(copyout(myproc()->pagetable, bufaddr, (char *)(udp + 1), payloadlen) < 0){
+      kfree(node->buf);
+      printf("recv: copyout payload failed\n");
+      return -1;
+    }
+    if(copyout(myproc()->pagetable, srcaddr, (char *)&srcip, sizeof(srcip)) < 0){
+      kfree(node->buf);
+      printf("recv: copyout srcip failed\n"); 
+      return -1;
+    }
+    if(copyout(myproc()->pagetable, sportaddr, (char *)&srcport, sizeof(srcport)) < 0){
+      kfree(node->buf);
+      printf("recv: copyout sport failed\n"); 
+      return -1;
+    }
+    kfree(node->buf);
+    return payloadlen;
+  }
+  release(&ports[dport].lock);
+  printf("recv: no packet in queue after sleep\n");
   return -1;
 }
 
@@ -191,7 +307,37 @@ ip_rx(char *buf, int len)
   //
   // Your code here.
   //
-  
+
+  struct eth *eth = (struct eth *) buf;
+  struct ip *ip = (struct ip *)(eth + 1);
+  if(ip->ip_p != IPPROTO_UDP){
+    kfree(buf);
+    return;
+  }
+  struct udp *udp = (struct udp *)(ip + 1);
+  int dport = ntohs(udp->dport);
+  acquire(&netlock);
+  if(ports[dport].isbind == 0){
+    release(&netlock);
+    kfree(buf);
+    return;
+  }
+  acquire(&ports[dport].lock);
+  release(&netlock);
+  if((ports[dport].tail + 1) % (MAX_PACKET_QUEUE + 1) == ports[dport].head){
+    // drop the packet, queue is full
+    release(&ports[dport].lock);
+    kfree(buf);
+    return;
+  }
+  // add the packet to the queue
+  struct packet_node *node = &ports[dport].nodes[ports[dport].tail];
+  node->buf = buf;
+  node->len = len;
+  ports[dport].tail = (ports[dport].tail + 1) % (MAX_PACKET_QUEUE + 1);
+  wakeup(&ports[dport].head);
+  release(&ports[dport].lock);
+
 }
 
 //
