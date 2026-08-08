@@ -16,5 +16,7 @@ struct spinlock {
 struct rwspinlock {
   // Replace this with your implementation.
   struct spinlock l;
+  uint readers;
+  uint writers;
 };
 #endif
