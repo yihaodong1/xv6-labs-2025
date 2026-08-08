@@ -43,9 +43,26 @@ void
 freerange(void *pa_start, void *pa_end)
 {
   char *p;
+  int cpu = 0;
+
   p = (char*)PGROUNDUP((uint64)pa_start);
-  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE)
-    kfree(p);
+  for(; p + PGSIZE <= (char*)pa_end; p += PGSIZE){
+    // At boot only one CPU is freeing this initial range.  Spread the pages
+    // across all per-CPU lists so that newly-started CPUs do not immediately
+    // contend while stealing from the bootstrap CPU.
+    memset(p, 1, PGSIZE);
+    struct run *r = (struct run*)p;
+
+    acquire(&kmem[cpu].lock);
+    if(kmem[cpu].freelist == 0)
+      kmem[cpu].tail = r;
+    r->next = kmem[cpu].freelist;
+    kmem[cpu].freelist = r;
+    kmem[cpu].nfree++;
+    release(&kmem[cpu].lock);
+
+    cpu = (cpu + 1) % NCPU;
+  }
 }
 
 // Free the page of physical memory pointed at by pa,
