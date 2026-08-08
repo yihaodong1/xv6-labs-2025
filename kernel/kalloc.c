@@ -18,9 +18,12 @@ struct run {
   struct run *next;
 };
 
+
+
 struct {
   struct spinlock lock;
   struct run *freelist;
+  struct run *tail;
   uint32 nfree;  // number of free pages
 } kmem[NCPU];
 
@@ -30,6 +33,7 @@ kinit()
   for(int i = 0; i < NCPU; i++) {
     initlock(&kmem[i].lock, "kmem");
     kmem[i].freelist = 0;
+    kmem[i].tail = 0;
     kmem[i].nfree = 0;
   }
   freerange(end, (void*)PHYSTOP);
@@ -53,6 +57,7 @@ kfree(void *pa)
 {
   push_off();
   int cpu = cpuid();
+  pop_off();
   struct run *r;
 
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
@@ -64,11 +69,12 @@ kfree(void *pa)
   r = (struct run*)pa;
 
   acquire(&kmem[cpu].lock);
+  if(kmem[cpu].freelist == 0)
+    kmem[cpu].tail = r;
   r->next = kmem[cpu].freelist;
   kmem[cpu].freelist = r;
   kmem[cpu].nfree++;
   release(&kmem[cpu].lock);
-  pop_off();
 
 }
 
@@ -82,51 +88,49 @@ kalloc(void)
 
   push_off();
   int cpu = cpuid();
+  pop_off();
   acquire(&kmem[cpu].lock);
   r = kmem[cpu].freelist;
   if(r){
     kmem[cpu].freelist = r->next;
     kmem[cpu].nfree--;
+    if(kmem[cpu].freelist == 0)
+      kmem[cpu].tail = 0;
   }
   release(&kmem[cpu].lock);
 
   if(r == 0) {
-    // If the current CPU's freelist is empty, try to steal a page from other CPUs
-    for(int i = 0; i < NCPU; i++) {
-      if(i == cpu) continue; // Skip the current CPU
+    // Move a donor's whole list in O(1).  The tail pointer lets us merge the
+    // remainder into the local list without walking either list while locked.
+    for(int step = 1; step < NCPU; step++) {
+      int i = (cpu + step) % NCPU;
       acquire(&kmem[i].lock);
       r = kmem[i].freelist;
       if(r) {
-        // steal nfree/2 pages from this CPU's freelist
-        int steal_count = kmem[i].nfree / 2;
-        if (steal_count > 0) {
-          struct run *steal_head = r;
-          struct run *steal_tail = r;
-          for(int j = 1; j < steal_count && steal_tail->next; j++) {
-            steal_tail = steal_tail->next;
-          }
-          kmem[i].freelist = steal_tail->next;
-          steal_tail->next = kmem[cpu].freelist;
-          kmem[i].nfree -= steal_count;
-          r = steal_head;
+        struct run *tail = kmem[i].tail;
+        uint32 stolen = kmem[i].nfree;
+        kmem[i].freelist = 0;
+        kmem[i].tail = 0;
+        kmem[i].nfree = 0;
+        release(&kmem[i].lock);
+
+        // Return the first page and cache the remainder on this CPU.
+        struct run *rest = r->next;
+        r->next = 0;
+        if(rest) {
           acquire(&kmem[cpu].lock);
-          kmem[cpu].freelist = steal_head->next;
-          kmem[cpu].nfree += steal_count - 1;
+          tail->next = kmem[cpu].freelist;
+          if(kmem[cpu].freelist == 0)
+            kmem[cpu].tail = tail;
+          kmem[cpu].freelist = rest;
+          kmem[cpu].nfree += stolen - 1;
           release(&kmem[cpu].lock);
-          release(&kmem[i].lock);
-          break;
-        }else if(kmem[i].nfree > 0) {
-          // If nfree is 1, steal that one page
-          kmem[i].freelist = r->next;
-          kmem[i].nfree--;
-          release(&kmem[i].lock);
-          break;
         }
+        break;
       }
       release(&kmem[i].lock);
     }
   }
-  pop_off();
 
   if(r)
     memset((char*)r, 5, PGSIZE); // fill with junk
