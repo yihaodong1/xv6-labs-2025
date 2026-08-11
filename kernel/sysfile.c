@@ -351,18 +351,8 @@ sys_open(void)
       return -1;
     }
     ilock(ip);
-    if(ip->type == T_DIR && omode != O_RDONLY){
-      iunlockput(ip);
-      end_op();
-      return -1;
-    }
   }
 
-  if(ip->type == T_DEVICE && (ip->major < 0 || ip->major >= NDEV)){
-    iunlockput(ip);
-    end_op();
-    return -1;
-  }
   uint depth = 0;
   while(ip->type == T_SYMLINK && (omode & O_NOFOLLOW)==0){
     char target[MAXPATH];
@@ -383,6 +373,17 @@ sys_open(void)
       return -1;
     }
   }
+  if (ip->type == T_DIR && omode != O_RDONLY) {
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+  if(ip->type == T_DEVICE && (ip->major < 0 || ip->major >= NDEV)){
+    iunlockput(ip);
+    end_op();
+    return -1;
+  }
+  
 
   if((f = filealloc()) == 0 || (fd = fdalloc(f)) < 0){
     if(f)
