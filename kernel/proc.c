@@ -6,6 +6,9 @@
 #include "proc.h"
 #include "defs.h"
 
+struct spinlock vma_lock;
+struct VMA VMAs[NVMA];
+
 struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
@@ -56,6 +59,8 @@ procinit(void)
       p->state = UNUSED;
       p->kstack = KSTACK((int) (p - proc));
   }
+  initlock(&vma_lock, "vma_lock");
+  memset(VMAs, 0, sizeof(VMAs));
 }
 
 // Must be called with interrupts disabled,
@@ -145,6 +150,8 @@ found:
   memset(&p->context, 0, sizeof(p->context));
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
+
+  p->vmahead = 0;
 
   return p;
 }

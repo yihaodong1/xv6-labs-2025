@@ -47,7 +47,7 @@ kvmmake(void)
 
   // allocate and map a kernel stack for each process.
   proc_mapstacks(kpgtbl);
-  
+
   return kpgtbl;
 }
 
@@ -445,6 +445,17 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   }
 }
 
+struct file {
+  enum { FD_NONE, FD_PIPE, FD_INODE, FD_DEVICE } type;
+  int ref; // reference count
+  char readable;
+  char writable;
+  struct pipe *pipe; // FD_PIPE
+  struct inode *ip;  // FD_INODE and FD_DEVICE
+  uint off;          // FD_INODE
+  short major;       // FD_DEVICE
+};
+#include "fcntl.h"
 // allocate and map user memory if process is referencing a page
 // that was lazily allocated in sys_sbrk().
 // returns 0 if va is invalid or already mapped, or if
@@ -465,7 +476,29 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
   if(mem == 0)
     return 0;
   memset((void *) mem, 0, PGSIZE);
-  if (mappages(p->pagetable, va, PGSIZE, mem, PTE_W|PTE_U|PTE_R) != 0) {
+
+  struct VMA *v = p->vmahead;
+  uint flags = 0;
+  while(v!=0){
+    if(va >= v->addr && (va + PGSIZE <= v->addr + v->len)){
+      int r = 0;
+      ilock(v->f->ip);
+      if((r = readi(v->f->ip, 0, mem, va - v->addr, PGSIZE)) > 0)
+        ;
+      iunlock(v->f->ip);
+      // set permmisions of the page according to prot
+      if(v->prot & PROT_READ)
+        flags |= PTE_R;
+      if(v->prot & PROT_WRITE)
+        flags |= PTE_W;
+      flags |= PTE_U;
+      break;
+    }
+    v = v->next;
+  }
+  if(flags == 0)
+    flags = PTE_W|PTE_U|PTE_R;
+  if (mappages(p->pagetable, va, PGSIZE, mem, flags) != 0) {
     kfree((void *)mem);
     return 0;
   }
