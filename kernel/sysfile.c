@@ -6,6 +6,7 @@
 
 #include "types.h"
 #include "riscv.h"
+#include "memlayout.h"
 #include "defs.h"
 #include "param.h"
 #include "stat.h"
@@ -550,10 +551,28 @@ sys_mmap(void)
   p->vmahead = &VMAs[i];
   VMAs[i].prev = 0;
 
-  // find the free space len bytes after p->sz
-  // and will cause page fault in this space
-  uint64 start = p->sz;
-  p->sz += len;
+  // Keep file mappings separate from the program/sbrk address range. Find
+  // the first page-aligned hole large enough for this mapping.
+  len = PGROUNDUP(len);
+  uint64 start = MMAPBASE;
+  int overlap;
+  do {
+    overlap = 0;
+    for(struct VMA *v = p->vmahead; v; v = v->next){
+      if(start < v->addr + v->len && start + len > v->addr){
+        start = PGROUNDUP(v->addr + v->len);
+        overlap = 1;
+        break;
+      }
+    }
+  } while(overlap);
+  if(start + len >= TRAPFRAME){
+    fileclose(f);
+    acquire(&vma_lock);
+    memset(&VMAs[i], 0, sizeof(VMAs[i]));
+    release(&vma_lock);
+    return -1;
+  }
 
   p->vmahead->addr = start;
   p->vmahead->active = 1;
@@ -605,7 +624,7 @@ void munmap_inner(uint64 va, int len, struct VMA *v, struct proc *p){
       if (!ismapped(p->pagetable, a))
         continue;
 
-      uint64 off = v->offset + (a - v->vahead);
+      uint64 off = v->offset + (a - v->addr);
       begin_op();
       ilock(v->f->ip);
       if (off < v->f->ip->size) {
@@ -621,7 +640,10 @@ void munmap_inner(uint64 va, int len, struct VMA *v, struct proc *p){
   // only two case:
   // 1. unmap at start; 2. unmap at end
   if (va == v->addr)
+  {
     v->addr = va + len;
+    v->offset += len;
+  }
 
   // decrease ref by 1
   if (v->len == 0) {

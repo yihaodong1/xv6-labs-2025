@@ -384,6 +384,8 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(srcva);
+    if(va0 >= MAXVA)
+      return -1;
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0) {
       if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
@@ -456,6 +458,7 @@ struct file {
   short major;       // FD_DEVICE
 };
 #include "fcntl.h"
+#include "memlayout.h"
 // allocate and map user memory if process is referencing a page
 // that was lazily allocated in sys_sbrk().
 // returns 0 if va is invalid or already mapped, or if
@@ -466,42 +469,48 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
   uint64 mem;
   struct proc *p = myproc();
 
-  if (va >= p->sz)
-    return 0;
   va = PGROUNDDOWN(va);
+  if(va >= MAXVA)
+    return 0;
   if(ismapped(pagetable, va)) {
     return 0;
   }
+
+  struct VMA *v = p->vmahead;
+  while(v && !(va >= v->addr && va + PGSIZE <= v->addr + v->len))
+    v = v->next;
+
+  // Addresses in the mmap region are valid only while covered by a VMA.
+  // In particular, never turn a fully munmapped address into an anonymous
+  // lazy page.
+  if(va >= MMAPBASE && v == 0)
+    return 0;
+  if(va < MMAPBASE && va >= p->sz)
+    return 0;
+
   mem = (uint64) kalloc();
   if(mem == 0)
     return 0;
   memset((void *) mem, 0, PGSIZE);
 
-  struct VMA *v = p->vmahead;
-  uint flags = 0;
-  while(v!=0){
-    if(va >= v->addr && (va + PGSIZE <= v->addr + v->len)){
-      int r = 0;
-      ilock(v->f->ip);
-      if((r = readi(v->f->ip, 0, mem, va - v->addr, PGSIZE)) > 0)
-        ;
-      iunlock(v->f->ip);
-      // set permmisions of the page according to prot
-      if(v->prot & PROT_READ)
-        flags |= PTE_R;
-      if(v->prot & PROT_WRITE)
-        flags |= PTE_W;
-      flags |= PTE_U;
-      break;
-    // access the munmapped space
-    }else if ((va >= v->vahead && va < v->addr) ||
-    (va >= v->addr + v->len && va < v->vaend)){
+  uint flags = PTE_U;
+  if(v){
+    // Reject a protection fault instead of remapping with broader access.
+    if((read && !(v->prot & PROT_READ)) ||
+       (!read && !(v->prot & PROT_WRITE))){
+      kfree((void *)mem);
       return 0;
     }
-    v = v->next;
+    ilock(v->f->ip);
+    readi(v->f->ip, 0, mem, v->offset + (va - v->addr), PGSIZE);
+    iunlock(v->f->ip);
+    if(v->prot & PROT_READ)
+      flags |= PTE_R;
+    if(v->prot & PROT_WRITE)
+      flags |= PTE_W;
+  } else {
+    flags |= PTE_R | PTE_W;
   }
-  if(flags == 0)
-    flags = PTE_W|PTE_U|PTE_R;
   if (mappages(p->pagetable, va, PGSIZE, mem, flags) != 0) {
     kfree((void *)mem);
     return 0;
