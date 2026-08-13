@@ -493,6 +493,10 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
         flags |= PTE_W;
       flags |= PTE_U;
       break;
+    // access the munmapped space
+    }else if ((va >= v->vahead && va < v->addr) ||
+    (va >= v->addr + v->len && va < v->vaend)){
+      return 0;
     }
     v = v->next;
   }

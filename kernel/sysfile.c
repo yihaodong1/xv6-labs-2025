@@ -527,9 +527,7 @@ sys_mmap(void)
   if(!f->writable && (prot & PROT_WRITE) && flags == MAP_SHARED)
     return -1;
   // increase ref by 1
-  acquire(&ftable.lock);
-  f->ref++;
-  release(&ftable.lock);
+  filedup(f);
 
   // offset = 0
   argint(5, &offset);
@@ -550,6 +548,7 @@ sys_mmap(void)
     VMAs[i].next = p->vmahead;
   }
   p->vmahead = &VMAs[i];
+  VMAs[i].prev = 0;
 
   // find the free space len bytes after p->sz
   // and will cause page fault in this space
@@ -565,6 +564,7 @@ sys_mmap(void)
   p->vmahead->fd = fd;
   p->vmahead->offset = offset;
   p->vmahead->vahead = start;
+  p->vmahead->vaend = start + len;
 
   return start;
 }
@@ -582,53 +582,7 @@ sys_munmap(void)
   struct VMA *v = p->vmahead;
   while(v){
     if(va >= v->addr && (va < v->addr + v->len)){
-      if(va + len > v->addr + v->len)
-        len = v->addr + v->len - va;
-      if(v->flags == MAP_SHARED){
-        // A lazy VMA may contain pages that have never faulted in.  Writing
-        // one large range would make copyin() fault such a page while we hold
-        // the inode lock, and vmfault() would deadlock trying to lock it again.
-        // Write back only pages that actually exist in the page table.
-        for(uint64 a = va; a < va + len; a += PGSIZE){
-          if(!ismapped(p->pagetable, a))
-            continue;
-
-          uint64 off = v->offset + (a - v->vahead);
-          begin_op();
-          ilock(v->f->ip);
-          if(off < v->f->ip->size){
-            uint64 n = min(PGSIZE, v->f->ip->size - off);
-            writei(v->f->ip, 1, a, off, n);
-          }
-          iunlock(v->f->ip);
-          end_op();
-        }
-      }
-      v->len -= len;
-
-      // only two case:
-      // 1. umap at start; 2. umap at end
-      if(va == v->addr)
-        v->addr = va + len;
-
-      // decrease ref by 1
-      if(v->len == 0){
-        acquire(&ftable.lock);
-        v->f->ref--;
-        release(&ftable.lock);
-
-        if(v->prev)
-          v->prev->next = v->next;
-        else
-          p->vmahead = v->next;
-        if(v->next)
-          v->next->prev = v->prev;
-
-        // put v back to VMAs
-        acquire(&vma_lock);
-        memset(v, 0, sizeof(struct VMA));
-        release(&vma_lock);
-      }
+      munmap_inner(va, len, v, p);
       break;
     }
     v = v->next;
@@ -637,4 +591,52 @@ sys_munmap(void)
   if(v)
     uvmunmap(p->pagetable, va, len/PGSIZE, 1);
   return 0;
+}
+
+void munmap_inner(uint64 va, int len, struct VMA *v, struct proc *p){
+  if (va + len > v->addr + v->len)
+    len = v->addr + v->len - va;
+  if (v->flags == MAP_SHARED) {
+    // A lazy VMA may contain pages that have never faulted in.  Writing
+    // one large range would make copyin() fault such a page while we hold
+    // the inode lock, and vmfault() would deadlock trying to lock it again.
+    // Write back only pages that actually exist in the page table.
+    for (uint64 a = va; a < va + len; a += PGSIZE) {
+      if (!ismapped(p->pagetable, a))
+        continue;
+
+      uint64 off = v->offset + (a - v->vahead);
+      begin_op();
+      ilock(v->f->ip);
+      if (off < v->f->ip->size) {
+        uint64 n = min(PGSIZE, v->f->ip->size - off);
+        writei(v->f->ip, 1, a, off, n);
+      }
+      iunlock(v->f->ip);
+      end_op();
+    }
+  }
+  v->len -= len;
+
+  // only two case:
+  // 1. unmap at start; 2. unmap at end
+  if (va == v->addr)
+    v->addr = va + len;
+
+  // decrease ref by 1
+  if (v->len == 0) {
+    fileclose(v->f);
+
+    if (v->prev)
+      v->prev->next = v->next;
+    else
+      p->vmahead = v->next;
+    if (v->next)
+      v->next->prev = v->prev;
+
+    // put v back to VMAs
+    acquire(&vma_lock);
+    memset(v, 0, sizeof(struct VMA));
+    release(&vma_lock);
+  }
 }

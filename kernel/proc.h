@@ -90,12 +90,13 @@ struct VMA{
   struct file *f;
   uint64 addr;
   int len,  prot, flags, fd, offset;
-  int vahead;
+  int vahead, vaend;
 
 };
 #define NVMA 16
 extern struct spinlock vma_lock;
 extern struct VMA VMAs[NVMA];
+void munmap_inner(uint64 va, int len, struct VMA *v, struct proc *p);
 
 // Per-process state
 struct proc {

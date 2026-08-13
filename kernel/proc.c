@@ -306,6 +306,32 @@ kfork(void)
   np->state = RUNNABLE;
   release(&np->lock);
 
+  struct VMA *v = p->vmahead;
+  while(v){
+    int i = 0;
+    acquire(&vma_lock);
+    for(; i < NVMA; ++i){
+      if(!VMAs[i].active)
+        break;
+    }
+    VMAs[i].active = 1;
+    release(&vma_lock);
+    if(i == NVMA)
+      panic("kfork: no available VMA");
+    memmove(&VMAs[i], v, sizeof(struct VMA));
+    // increase the ref of f by 1
+    filedup(v->f);
+    // insert to np
+    if(np->vmahead){
+      np->vmahead->prev = &VMAs[i];
+      VMAs[i].next = p->vmahead;
+    }
+    np->vmahead = &VMAs[i];
+    VMAs[i].prev = 0;
+
+    v = v->next;
+  }
+
   return pid;
 }
 
@@ -335,6 +361,12 @@ kexit(int status)
   if(p == initproc)
     panic("init exiting");
 
+  struct VMA *v = p->vmahead;
+  while(v){
+    munmap_inner(v->addr, v->len, v, p);
+    uvmunmap(p->pagetable, v->addr, v->len / PGSIZE, 1);
+    v = v->next;
+  } 
   // Close all open files.
   for(int fd = 0; fd < NOFILE; fd++){
     if(p->ofile[fd]){
